@@ -659,7 +659,7 @@ internal sealed class BufferedStreamPublisher : IStreamBufferedPublisher, IHoste
 
         try
         {
-            await cold.EnsureTopicAsync(ct).ConfigureAwait(false);
+            await cold.PrepareAsync(ct).ConfigureAwait(false);
             this.topicEnsured = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

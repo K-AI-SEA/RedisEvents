@@ -196,6 +196,15 @@ public static class Outbox
 
         RequireStateKeysInSlot(streamKey, topic, effective.CoLocatePartitions, stateKeys);
 
+        var compressor = CompressorFor(db, topic, effective);
+        if (compressor is { Loaded: false })
+        {
+            // Once per topic and process: load, then start again. Nothing has been queued yet.
+            return LoadThenAsync(
+                [compressor],
+                () => WriteAndPublishAsync(db, stateWrites, topic, partitionKey, body, type, options, conditions, stateKeys, topicOptions, ct));
+        }
+
         var tran = db.CreateTransaction();
         AddConditions(tran, conditions);
 
@@ -203,7 +212,7 @@ public static class Outbox
         // released by ExecuteAsync, which is below.
         stateWrites(tran);
 
-        var idTask = Queue(tran, streamKey, partitionKey, body, type, options, effective);
+        var idTask = Queue(tran, streamKey, partitionKey, body, type, options, effective, compressor?.Current);
 
         return CommitAsync(tran, idTask, topic, partition, type);
     }
@@ -285,6 +294,19 @@ public static class Outbox
         RequireStreamKeysInOneSlot(keys, span);
         RequireStateKeysInSlot(keys[0], span[0].Topic, topicOptions[0].CoLocatePartitions, stateKeys);
 
+        var compressors = new TopicCompressor?[span.Length];
+        for (var i = 0; i < span.Length; i++)
+        {
+            compressors[i] = CompressorFor(db, span[i].Topic, topicOptions[i]);
+        }
+
+        if (Array.Exists(compressors, c => c is { Loaded: false }))
+        {
+            return LoadThenAsync(
+                [.. compressors.OfType<TopicCompressor>()],
+                () => WriteAndPublishManyAsync(db, stateWrites, publishes, conditions, stateKeys, ct));
+        }
+
         var tran = db.CreateTransaction();
         AddConditions(tran, conditions);
 
@@ -295,7 +317,7 @@ public static class Outbox
         for (var i = 0; i < span.Length; i++)
         {
             ref readonly var publish = ref span[i];
-            pending[i] = Queue(tran, keys[i], publish.PartitionKey, publish.Body, publish.Type, publish.Options, topicOptions[i]);
+            pending[i] = Queue(tran, keys[i], publish.PartitionKey, publish.Body, publish.Type, publish.Options, topicOptions[i], compressors[i]?.Current);
         }
 
         return CommitManyAsync(tran, pending, publishes, partitions);
@@ -361,6 +383,19 @@ public static class Outbox
             stateKeys);
     }
 
+    private static TopicCompressor? CompressorFor(IDatabase db, string topic, TopicOptions options)
+        => options.Compression == Compression.Zstd ? TopicCompressor.For(db.Multiplexer, topic) : null;
+
+    private static async Task<T> LoadThenAsync<T>(TopicCompressor[] compressors, Func<Task<T>> publish)
+    {
+        foreach (var compressor in compressors)
+        {
+            await compressor.LoadAsync().ConfigureAwait(false);
+        }
+
+        return await publish().ConfigureAwait(false);
+    }
+
     /// <summary>Queues one <c>XADD</c> onto the transaction and hands back its (not yet completed) task.</summary>
     private static Task<RedisValue> Queue(
         ITransaction tran,
@@ -369,15 +404,18 @@ public static class Outbox
         ReadOnlyMemory<byte> body,
         string type,
         in PublishOptions options,
-        TopicOptions topicOptions)
+        TopicOptions topicOptions,
+        ZstdWriter? writer)
     {
+        var frame = writer?.Compress(body.Span);
         var entry = EntryCodec.Encode(
-            body,
+            frame ?? body,
             type,
             partitionKey,
             options.CorrelationId,
             CurrentTraceParent(),
-            options.Headers);
+            options.Headers,
+            compressed: frame is not null);
 
         var trim = topicOptions.Trim;
 

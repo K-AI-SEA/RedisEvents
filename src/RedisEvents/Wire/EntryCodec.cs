@@ -20,6 +20,7 @@ namespace RedisEvents.Wire;
 ///   <item><term><c>c</c></term><description>correlation id — optional</description></item>
 ///   <item><term><c>p</c></term><description>W3C <c>traceparent</c> — optional</description></item>
 ///   <item><term><c>h</c></term><description>packed custom headers — optional</description></item>
+///   <item><term><c>z</c></term><description><c>zstd</c> when <c>b</c> is a zstd frame — optional</description></item>
 /// </list>
 /// <para>
 /// There is no envelope and no timestamp field. The body is the publisher's bytes verbatim, and the
@@ -45,6 +46,12 @@ internal static class EntryCodec
     /// it per entry would defeat the point of one-byte field names.
     /// </summary>
     public const int CodecVersion = 1;
+
+    /// <summary>The version of a topic that may hold compressed entries (<c>z</c>). This build reads both.</summary>
+    public const int CompressedCodecVersion = 2;
+
+    /// <summary>Entry field naming how <c>b</c> is compressed.</summary>
+    public const string CompressionField = "z";
 
     /// <summary>Entry field carrying the raw body.</summary>
     public const string BodyField = "b";
@@ -73,6 +80,7 @@ internal static class EntryCodec
     private static readonly RedisValue CorrelationId = CorrelationIdField;
     private static readonly RedisValue TraceParent = TraceParentField;
     private static readonly RedisValue Headers = HeadersField;
+    private static readonly RedisValue Compression = CompressionField;
 
     /// <summary>
     /// Builds the field set for an <c>XADD</c>. Optional fields are omitted entirely rather than
@@ -95,8 +103,9 @@ internal static class EntryCodec
         string? partitionKey = null,
         string? correlationId = null,
         string? traceParent = null,
-        IReadOnlyList<KeyValuePair<string, string>>? headers = null)
-        => Encode(body, type, withPartitionKey: true, partitionKey, correlationId, traceParent, headers);
+        IReadOnlyList<KeyValuePair<string, string>>? headers = null,
+        bool compressed = false)
+        => Encode(body, type, withPartitionKey: true, partitionKey, correlationId, traceParent, headers, compressed);
 
     /// <summary>
     /// Builds the field set for an <c>XADD</c> to a state stream: no <c>k</c>, ever.
@@ -119,7 +128,7 @@ internal static class EntryCodec
         string? correlationId = null,
         string? traceParent = null,
         IReadOnlyList<KeyValuePair<string, string>>? headers = null)
-        => Encode(body, type, withPartitionKey: false, partitionKey: null, correlationId, traceParent, headers);
+        => Encode(body, type, withPartitionKey: false, partitionKey: null, correlationId, traceParent, headers, compressed: false);
 
     private static NameValueEntry[] Encode(
         ReadOnlyMemory<byte> body,
@@ -128,7 +137,8 @@ internal static class EntryCodec
         string? partitionKey,
         string? correlationId,
         string? traceParent,
-        IReadOnlyList<KeyValuePair<string, string>>? headers)
+        IReadOnlyList<KeyValuePair<string, string>>? headers,
+        bool compressed)
     {
         ArgumentNullException.ThrowIfNull(type);
 
@@ -146,6 +156,11 @@ internal static class EntryCodec
         }
 
         if (!packed.IsEmpty)
+        {
+            count++;
+        }
+
+        if (compressed)
         {
             count++;
         }
@@ -173,7 +188,12 @@ internal static class EntryCodec
 
         if (!packed.IsEmpty)
         {
-            entries[at] = new NameValueEntry(Headers, packed.Packed);
+            entries[at++] = new NameValueEntry(Headers, packed.Packed);
+        }
+
+        if (compressed)
+        {
+            entries[at] = new NameValueEntry(Compression, BodyCompression.Zstd);
         }
 
         return entries;
@@ -215,6 +235,7 @@ internal static class EntryCodec
         var correlationId = string.Empty;
         string? traceParent = null;
         var headers = HeaderBlock.Empty;
+        RedisValue compression = default;
 
         for (var i = 0; i < values.Length; i++)
         {
@@ -246,16 +267,32 @@ internal static class EntryCodec
             {
                 headers = HeaderBlock.FromPacked(field.Value);
             }
+            else if (name == Compression)
+            {
+                compression = field.Value;
+            }
 
             // Anything else is a field a newer writer added within the same codec version. Ignore it
             // rather than throwing: unknown fields are additive, an unknown version is not.
+        }
+
+        if (!compression.IsNull)
+        {
+            // The read loops expand entries (with their dictionaries) before decoding; this covers every other reader.
+            if (compression != BodyCompression.Zstd || BodyCompression.FrameDictionaryId(body.Span) != 0)
+            {
+                throw new StreamTransportException(
+                    $"Entry {id.Format()} is compressed with '{compression}' in a way this call cannot expand: an unknown method, or a dictionary.");
+            }
+
+            body = BodyCompression.Decompress(body.Span, dictionary: null);
         }
 
         return new StreamMsg(body, type, id, partition, key, correlationId, traceParent, headers);
     }
 
     /// <summary>Whether this build can decode entries written under <paramref name="codecVersion"/>.</summary>
-    public static bool IsSupportedVersion(int codecVersion) => codecVersion == CodecVersion;
+    public static bool IsSupportedVersion(int codecVersion) => codecVersion is CodecVersion or CompressedCodecVersion;
 
     /// <summary>
     /// Guards the codec version. An unknown version means the entry's layout is not the one this
@@ -268,7 +305,7 @@ internal static class EntryCodec
         if (!IsSupportedVersion(codecVersion))
         {
             throw new StreamTransportException(
-                $"Stream entries are stamped with codec version {codecVersion}, but this build only understands version {CodecVersion}. " +
+                $"Stream entries are stamped with codec version {codecVersion}, but this build only understands versions {CodecVersion} and {CompressedCodecVersion}. " +
                 "Refusing to decode rather than mis-parse the entry; upgrade the service or check the 'v' field of the topic's m:{topic} hash.");
         }
     }

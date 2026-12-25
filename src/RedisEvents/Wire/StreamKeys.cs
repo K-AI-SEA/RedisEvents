@@ -51,6 +51,10 @@ internal static class StreamKeys
     internal static RedisKey Ownership(string topic, string consumer)
         => Build('o', topic, coLocate: true, consumer, suffix: null);
 
+    /// <summary>Compression dictionaries: <c>zd:{topic}</c>.</summary>
+    internal static RedisKey Dictionaries(string topic)
+        => KeyNamespace.Prefix() + "zd:" + (KeyNamespace.HashTagTopics() ? "{" + topic + "}" : topic);
+
     /// <summary>Topic metadata hash: <c>m:{topic}</c>.</summary>
     internal static RedisKey TopicMeta(string topic)
         => Build('m', topic, coLocate: true, tail: null, suffix: null);

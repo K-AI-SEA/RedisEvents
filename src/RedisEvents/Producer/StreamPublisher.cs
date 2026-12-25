@@ -68,6 +68,7 @@ internal sealed class StreamPublisher : IStreamPublisher
     /// case the reconcile is skipped — see <see cref="MultiplexerOf"/>.
     /// </summary>
     private readonly IConnectionMultiplexer? multiplexer;
+    private readonly TopicCompressor? compressor;
 
     private readonly ILogger? log;
     private readonly Lock ensureGate = new();
@@ -133,6 +134,12 @@ internal sealed class StreamPublisher : IStreamPublisher
 
         this.database = database;
         this.multiplexer = redis;
+        if (options.Compression == Compression.Zstd)
+        {
+            this.compressor = TopicCompressor.For(
+                redis ?? throw new StreamConfigurationException($"Streams:Topics:{topic}:Compression needs a database with a multiplexer."),
+                topic);
+        }
         this.log = logger;
         this.Topic = topic;
         this.Options = options;
@@ -216,7 +223,7 @@ internal sealed class StreamPublisher : IStreamPublisher
         ArgumentNullException.ThrowIfNull(type);
         ct.ThrowIfCancellationRequested();
 
-        if (!this.topicEnsured)
+        if (this.Cold)
         {
             return this.PublishAfterEnsureAsync(partitionKey, body, type, options, ct);
         }
@@ -252,7 +259,7 @@ internal sealed class StreamPublisher : IStreamPublisher
             return ValueTask.CompletedTask;
         }
 
-        if (!this.topicEnsured)
+        if (this.Cold)
         {
             return this.PublishBatchAfterEnsureAsync(partitionKey, bodies, type, options, ct);
         }
@@ -397,13 +404,26 @@ internal sealed class StreamPublisher : IStreamPublisher
         PublishOptions options,
         CancellationToken ct)
     {
-        await this.EnsureTopicAsync(ct).ConfigureAwait(false);
+        await this.PrepareAsync(ct).ConfigureAwait(false);
 
         // Back through the front door, exactly as PublishBatchAfterEnsureAsync does, so the very
         // first publish of a publisher's life gets the same treatment as every one after it — the
         // traced path included. Duplicating route/encode/send here is what left the first publish
         // spanless. The recursion terminates: EnsureTopicAsync either sets topicEnsured or throws.
         return await this.PublishAsync(partitionKey, body, type, options, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether a publish still has to reconcile the topic or load its compressor.</summary>
+    private bool Cold => !this.topicEnsured || this.compressor is { Loaded: false };
+
+    /// <summary>Everything the first publish waits for.</summary>
+    internal async Task PrepareAsync(CancellationToken ct)
+    {
+        await this.EnsureTopicAsync(ct).ConfigureAwait(false);
+        if (this.compressor is not null)
+        {
+            await this.compressor.LoadAsync().WaitAsync(ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>The cold path of <see cref="PublishBatchAsync"/>. See <see cref="PublishAfterEnsureAsync"/>.</summary>
@@ -414,7 +434,7 @@ internal sealed class StreamPublisher : IStreamPublisher
         PublishOptions options,
         CancellationToken ct)
     {
-        await this.EnsureTopicAsync(ct).ConfigureAwait(false);
+        await this.PrepareAsync(ct).ConfigureAwait(false);
         await this.PublishBatchAsync(partitionKey, bodies, type, options, ct).ConfigureAwait(false);
     }
 
@@ -583,13 +603,15 @@ internal sealed class StreamPublisher : IStreamPublisher
         in PublishOptions options,
         string? traceParent)
     {
+        var frame = this.compressor?.Current.Compress(body.Span);
         var fields = EntryCodec.Encode(
-            body,
+            frame ?? body,
             type,
             partitionKey,
             options.CorrelationId,
             traceParent,
-            options.Headers);
+            options.Headers,
+            compressed: frame is not null);
 
         var trim = this.trimArgs;
         var args = new object[1 + trim.Length + 1 + (fields.Length * 2)];

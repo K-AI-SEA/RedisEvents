@@ -253,7 +253,7 @@ public static partial class StreamAdmin
         if (value.TryParse(out int version) && !EntryCodec.IsSupportedVersion(version))
         {
             throw new StreamConfigurationException(
-                $"Topic '{topic}' was created under stream codec version {version}, but this build writes and reads version {EntryCodec.CodecVersion}. " +
+                $"Topic '{topic}' was created under stream codec version {version}, but this build only understands versions {EntryCodec.CodecVersion} and {EntryCodec.CompressedCodecVersion}. " +
                 "Refusing to start rather than mis-parse entries; upgrade the service or check the 'v' field of the topic's m:{topic} hash.");
         }
     }

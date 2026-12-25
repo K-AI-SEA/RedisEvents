@@ -218,3 +218,16 @@ public enum TrimMode
     /// </summary>
     None = 2,
 }
+
+/// <summary>How a writer compresses a topic's bodies.</summary>
+public enum Compression
+{
+    /// <summary>Bodies are written as published (default).</summary>
+    None = 0,
+
+    /// <summary>
+    /// zstd, with the topic's current dictionary if it has one. Every reader of the topic must understand
+    /// codec version 2 before this is turned on.
+    /// </summary>
+    Zstd = 1,
+}
