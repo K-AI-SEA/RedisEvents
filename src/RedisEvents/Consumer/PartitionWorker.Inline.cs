@@ -161,6 +161,8 @@ internal static partial class PartitionWorker
 
                 ctx.Monitor?.MarkFetched();
 
+                await ExpandAsync(ctx, raw.Entries, raw.Count, ct).ConfigureAwait(false);
+
                 var batch = BuildBatch(in ctx, in filter, raw.Span);
 
                 // Where the channel write would be. The next fetch is not issued until the handler
@@ -366,6 +368,7 @@ internal static partial class PartitionWorker
 
                     var ctx = partitions[slot];
                     ctx.Monitor?.MarkFetched();
+                    await ExpandAsync(ctx, reply[r].Entries, reply[r].Count, ct).ConfigureAwait(false);
                     var batch = BuildBatch(in ctx, in filters[slot], reply[r].Span);
 
                     // Advance this partition's read cursor past everything READ, filtered-out

@@ -510,10 +510,10 @@ public class WireTests
     {
         var entries = EntryCodec.Encode(Encoding.UTF8.GetBytes("x"), "T");
 
-        var act = () => EntryCodec.Decode(StreamId.Min, entries, 0, codecVersion: 2);
+        var act = () => EntryCodec.Decode(StreamId.Min, entries, 0, codecVersion: 3);
 
-        act.Should().Throw<StreamTransportException>().WithMessage("*version 2*");
-        EntryCodec.IsSupportedVersion(2).Should().BeFalse();
+        act.Should().Throw<StreamTransportException>().WithMessage("*version 3*");
+        EntryCodec.IsSupportedVersion(3).Should().BeFalse();
         EntryCodec.IsSupportedVersion(EntryCodec.CodecVersion).Should().BeTrue();
     }
 
@@ -522,7 +522,7 @@ public class WireTests
     public void EntryCodec_Decode_IgnoresUnknownFieldsWithinTheSameVersion()
     {
         var entries = EntryCodec.Encode(Encoding.UTF8.GetBytes("x"), "T")
-            .Append(new NameValueEntry("z", "future"))
+            .Append(new NameValueEntry("q", "future"))
             .ToArray();
 
         var msg = EntryCodec.Decode(StreamId.Min, entries, 0);

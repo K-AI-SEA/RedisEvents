@@ -22,6 +22,7 @@
 
 	<ItemGroup>
 		<PackageReference Include="StackExchange.Redis" Version="2.10.1" />
+		<PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
 		<!-- Pinned explicitly: both StackExchange.Redis 2.10.1 and Microsoft.SourceLink.GitHub pull in
 		     System.IO.Hashing transitively (the latter needs >=10.0.12); leaving it unpinned let NuGet
 		     resolve a version too low for one of them, causing a runtime FileNotFoundException. -->

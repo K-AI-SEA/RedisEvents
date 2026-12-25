@@ -193,6 +193,30 @@ The ASP.NET Core health check and admin endpoints (position reset, ownership map
 **[src/RedisEvents.Web/README.md](src/RedisEvents.Web/README.md)** and are an optional,
 separate reference so a headless consumer never pulls in ASP.NET Core.
 
+## Compression
+
+A writer can compress a topic's bodies with zstd; handlers receive the bytes that were published.
+
+```json
+{ "Streams": { "Topics": { "feed.prices": { "Compression": "Zstd" } } } }
+```
+
+**Upgrade every producer and consumer of the topic first.** The first compressed write raises the topic to
+codec version 2: an older library then refuses to start on it, and one already running would skip what it
+cannot decode. Anything reading the stream with raw `XRANGE` sees compressed bytes. To roll back, turn
+compression off, wait until trimming has removed the compressed entries, and set `v` in `m:{topic}` to `1`.
+
+A trained dictionary helps a lot on small, similar bodies. Train one by hand once the topic holds typical
+traffic; writers pick it up within a minute and readers fetch it by id:
+
+```csharp
+var report = await StreamAdmin.TrainDictionaryAsync(redis, "feed.prices", topicOptions);
+```
+
+Retrain after a schema change. Dictionaries live in `zd:{topic}`, are never deleted by the library and hold
+fragments of real messages: delete the key only together with the topic's streams, then restart its writers.
+State streams are never compressed.
+
 ## Performance
 
 Speed comes from staying close to the metal: publishing pipelines multiple `XADD`s over one

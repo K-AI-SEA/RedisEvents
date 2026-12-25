@@ -158,6 +158,8 @@ internal static partial class PartitionWorker
                 // Progress for the stall clock: Redis answered and the read side is alive.
                 ctx.Monitor?.MarkFetched();
 
+                await ExpandAsync(ctx, raw.Entries, raw.Count, ct).ConfigureAwait(false);
+
                 var batch = BuildBatch(in ctx, in filter, raw.Span);
 
                 // The channel write happens BEFORE the next fetch. When the processor falls behind,
@@ -402,6 +404,8 @@ internal static partial class PartitionWorker
                         continue;
                     }
 
+                    await ExpandAsync(partitions[slot], reply[r].Entries, reply[r].Count, ct).ConfigureAwait(false);
+
                     StreamBatch batch;
 
                     {
@@ -504,6 +508,46 @@ internal static partial class PartitionWorker
         }
 
         return slices;
+    }
+
+    /// <summary>
+    /// Expands compressed entries before they are decoded. An entry that cannot be expanded blocks here, with the
+    /// partition marked, until it can: it is never skipped, and no position moves past it.
+    /// </summary>
+    private static async ValueTask ExpandAsync(PartitionContext ctx, StreamEntry[] entries, int count, CancellationToken ct)
+    {
+        if (!EntryExpander.NeedsExpansion(entries, count))
+        {
+            return;
+        }
+
+        var delayMs = 1_000;
+        while (true)
+        {
+            try
+            {
+                await EntryExpander.ExpandAsync(ctx.Db, ctx.Topic, entries, count).ConfigureAwait(false);
+                if (delayMs > 1_000)
+                {
+                    ctx.Monitor?.MarkRunning();
+                }
+
+                return;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                ctx.Monitor?.MarkTransportBlocked();
+                ctx.Log.LogError(
+                    ex,
+                    "Streams: topic={Topic} partition={Partition} consumer={Consumer} cannot expand a compressed entry and is blocked; retrying in {DelayMs} ms.",
+                    ctx.Topic,
+                    ctx.Partition,
+                    ctx.Consumer,
+                    delayMs);
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                delayMs = Math.Min(delayMs * 2, 30_000);
+            }
+        }
     }
 
     /// <summary>

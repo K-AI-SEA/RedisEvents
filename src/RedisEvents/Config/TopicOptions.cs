@@ -105,6 +105,12 @@ public sealed record TopicOptions
     public bool StateMetadata { get; set; }
 
     /// <summary>
+    /// How this process writes bodies to the topic (default: none). Readers ignore it, and state entries are
+    /// never compressed. See <c>WIRE.md</c> section 14 before turning it on.
+    /// </summary>
+    public Compression Compression { get; set; } = Compression.None;
+
+    /// <summary>
     /// Release the trim clamp above this fraction of MaxLen (default: 0.8).
     /// Used to prevent a stuck consumer from holding up trimming and filling the stream.
     /// </summary>

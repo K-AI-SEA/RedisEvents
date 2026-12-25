@@ -4,6 +4,17 @@ Every push to `main` publishes a new patch version automatically (see `version.j
 not manually tagged), so not every version number gets its own entry here. This file tracks what
 actually changed.
 
+## 2026-12-26
+
+### Added
+
+- **zstd body compression with trained dictionaries (0.3).** `Streams:Topics:<topic>:Compression` = `Zstd`
+  (default `None`), entry field `z`, topic codec version 2, and `StreamAdmin.TrainDictionaryAsync`
+  (dictionaries in `zd:{topic}`). Readers need no configuration; an entry that cannot be expanded blocks its
+  partition. **Upgrade every producer and consumer of a topic before turning it on:** an older library refuses
+  to start on a version 2 topic, and one already running would skip what it cannot decode. New dependency:
+  `ZstdSharp.Port`.
+
 ## 2026-11-20
 
 ### Fixed
