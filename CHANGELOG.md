@@ -4,6 +4,14 @@ Every push to `main` publishes a new patch version automatically (see `version.j
 not manually tagged), so not every version number gets its own entry here. This file tracks what
 actually changed.
 
+## 2026-12-27
+
+### Added
+
+- **`RedisEvents.Values.ValueCodec`: zstd compression of ordinary string and hash field values**, with versioned
+  dictionaries in `zv:{name}` (`WIRE.md` section 15). The caller keeps its own Redis commands and passes value bytes
+  through the codec. Every reader of a key family must use it before any writer turns it on.
+
 ## 2026-12-26
 
 ### Added

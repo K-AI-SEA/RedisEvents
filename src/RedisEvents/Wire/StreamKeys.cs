@@ -55,6 +55,10 @@ internal static class StreamKeys
     internal static RedisKey Dictionaries(string topic)
         => KeyNamespace.Prefix() + "zd:" + (KeyNamespace.HashTagTopics() ? "{" + topic + "}" : topic);
 
+    /// <summary>Dictionaries of compressed values, not stream bodies: <c>zv:{name}</c>.</summary>
+    internal static RedisKey ValueDictionaries(string name)
+        => KeyNamespace.Prefix() + "zv:" + (KeyNamespace.HashTagTopics() ? "{" + name + "}" : name);
+
     /// <summary>Topic metadata hash: <c>m:{topic}</c>.</summary>
     internal static RedisKey TopicMeta(string topic)
         => Build('m', topic, coLocate: true, tail: null, suffix: null);
