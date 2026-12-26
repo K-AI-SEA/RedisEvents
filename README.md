@@ -217,6 +217,13 @@ Retrain after a schema change. Dictionaries live in `zd:{topic}`, are never dele
 fragments of real messages: delete the key only together with the topic's streams, then restart its writers.
 State streams are never compressed.
 
+### Ordinary values
+
+`RedisEvents.Values.ValueCodec` compresses string and hash field values you write yourself. Keep your own Redis
+commands and pass the value bytes through `EncodeAsync` / `DecodeAsync`. Every reader of a key family must decode
+before any writer compresses, and every write to that family must go through the codec. Dictionaries live in
+`zv:{name}`; see `WIRE.md` section 15. There is no C# trainer.
+
 ## Performance
 
 Speed comes from staying close to the metal: publishing pipelines multiple `XADD`s over one

@@ -68,7 +68,7 @@ internal static class BodyCompression
         }
         catch (ZstdException ex)
         {
-            throw new StreamTransportException("zstd: a compressed entry body is not a readable frame.", ex);
+            throw new StreamTransportException("zstd: the compressed bytes are not a readable frame.", ex);
         }
 
         if (size > MaxBodyBytes)
@@ -91,7 +91,7 @@ internal static class BodyCompression
         }
         catch (ZstdException ex)
         {
-            throw new StreamTransportException("zstd: could not decompress an entry body.", ex);
+            throw new StreamTransportException("zstd: could not decompress.", ex);
         }
     }
 }
@@ -138,10 +138,16 @@ internal sealed class ZstdWriter
             return null;
         }
 
+        var frame = this.Frame(body);
+        return frame.Length < body.Length ? frame : null;
+    }
+
+    /// <summary><paramref name="body"/> as one frame, whatever its size and whether or not that is smaller.</summary>
+    internal byte[] Frame(ReadOnlySpan<byte> body)
+    {
         lock (this.gate)
         {
-            var frame = this.compressor.Wrap(body);
-            return frame.Length < body.Length ? frame.ToArray() : null;
+            return this.compressor.Wrap(body).ToArray();
         }
     }
 }
@@ -160,22 +166,31 @@ internal sealed class TopicCompressor
     private static readonly ConditionalWeakTable<IConnectionMultiplexer, ConcurrentDictionary<string, TopicCompressor>> Known = new();
 
     private readonly IConnectionMultiplexer redis;
-    private readonly RedisKey metaKey;
+    // Null for values, which have no topic version to stamp.
+    private readonly RedisKey? metaKey;
     private readonly RedisKey dictionariesKey;
     private readonly object gate = new();
     private volatile State? state;
     private Task? loading;
 
-    private TopicCompressor(IConnectionMultiplexer redis, string topic)
+    private TopicCompressor(IConnectionMultiplexer redis, RedisKey? metaKey, RedisKey dictionariesKey)
     {
         this.redis = redis;
-        this.metaKey = StreamKeys.TopicMeta(topic);
-        this.dictionariesKey = StreamKeys.Dictionaries(topic);
+        this.metaKey = metaKey;
+        this.dictionariesKey = dictionariesKey;
     }
 
     /// <summary>The one compressor for a topic on a connection.</summary>
     internal static TopicCompressor For(IConnectionMultiplexer redis, string topic)
-        => Known.GetOrCreateValue(redis).GetOrAdd((string)StreamKeys.TopicMeta(topic)!, _ => new TopicCompressor(redis, topic));
+        => Known.GetOrCreateValue(redis).GetOrAdd(
+            (string)StreamKeys.TopicMeta(topic)!,
+            _ => new TopicCompressor(redis, StreamKeys.TopicMeta(topic), StreamKeys.Dictionaries(topic)));
+
+    /// <summary>The one compressor for a value dictionaries hash on a connection.</summary>
+    internal static TopicCompressor ForValues(IConnectionMultiplexer redis, RedisKey dictionariesKey)
+        => Known.GetOrCreateValue(redis).GetOrAdd(
+            (string)dictionariesKey!,
+            _ => new TopicCompressor(redis, metaKey: null, dictionariesKey));
 
     internal bool Loaded => this.state is not null;
 
@@ -214,9 +229,20 @@ internal sealed class TopicCompressor
         try
         {
             var db = this.redis.GetDatabase();
-            await db.HashSetAsync(this.metaKey, Admin.StreamAdmin.MetaVersionField, EntryCodec.CompressedCodecVersion).ConfigureAwait(false);
+            if (this.metaKey is { } meta)
+            {
+                await db.HashSetAsync(meta, Admin.StreamAdmin.MetaVersionField, EntryCodec.CompressedCodecVersion).ConfigureAwait(false);
+            }
+
             var id = await db.HashGetAsync(this.dictionariesKey, BodyCompression.CurrentField).ConfigureAwait(false);
             var bytes = id.IsNull ? RedisValue.Null : await db.HashGetAsync(this.dictionariesKey, id).ConfigureAwait(false);
+            // A dictionary stored under another id would write frames no reader can resolve.
+            if (!bytes.IsNull
+                && BodyCompression.DictionaryId((byte[])bytes!).ToString(System.Globalization.CultureInfo.InvariantCulture) != (string?)id)
+            {
+                bytes = RedisValue.Null;
+            }
+
             var held = bytes.IsNull ? null : (string?)id;
             var previous = this.state;
             var writer = previous is not null && previous.Id == held
@@ -294,7 +320,7 @@ internal static class EntryExpander
 
             ReadOnlyMemory<byte> frame = values[b].Value;
             var id = BodyCompression.FrameDictionaryId(frame.Span);
-            var reader = id == 0 ? null : await ReaderAsync(db, topic, id).ConfigureAwait(false);
+            var reader = id == 0 ? null : await ReaderAsync(db, StreamKeys.Dictionaries(topic), id).ConfigureAwait(false);
             var body = BodyCompression.Decompress(frame.Span, reader);
 
             var plain = new NameValueEntry[values.Length - 1];
@@ -311,9 +337,9 @@ internal static class EntryExpander
         }
     }
 
-    private static async ValueTask<ZstdReader> ReaderAsync(IDatabase db, string topic, uint id)
+    /// <summary>The dictionary <paramref name="id"/> of the hash <paramref name="key"/>, fetched once per connection.</summary>
+    internal static async ValueTask<ZstdReader> ReaderAsync(IDatabase db, RedisKey key, uint id)
     {
-        var key = StreamKeys.Dictionaries(topic);
         var cache = Known.GetOrCreateValue(db.Multiplexer);
         if (cache.TryGetValue(((string)key!, id), out var known))
         {
@@ -324,7 +350,7 @@ internal static class EntryExpander
         if (bytes.IsNull)
         {
             throw new StreamTransportException(
-                $"Compression dictionary {id} is not in '{key}'. Entries compressed with it cannot be read until it is restored or the position is reset.");
+                $"Compression dictionary {id} is not in '{key}'. What was compressed with it cannot be read until it is restored.");
         }
 
         return cache.GetOrAdd(((string)key!, id), new ZstdReader((byte[])bytes!));
